@@ -249,13 +249,15 @@ Fast lane, on a chip entity, in one sweep per poll. Written by the `backend` sou
 | `tt_ai_clock_mhz` | MHz |
 | `toplike.pcie.in_bps` | bytes per second into the chip (absent when the backend has no counters) |
 | `toplike.pcie.out_bps` | bytes per second out of the chip (absent when the backend has no counters) |
+| `toplike.utilisation` | utilisation of the whole device, 0 to 1; only from a backend that measures it (`--host`: CPU, GPU, Neural Engine), never from a Tenstorrent chip |
 
 Slow lane, on a chip entity, recorded when the value changes. Written by the `backend` source.
 
 | Signal | Unit |
 |---|---|
 | `toplike.board_power_w` | watts |
-| `toplike.heartbeat` | ARC heartbeat counter |
+| `toplike.heartbeat` | ARC heartbeat counter (the host backend counts its own samples) |
+| `toplike.unit_count` | how many equal compute units the device has (logical CPU cores, GPU cores); sent by the backends that send `toplike.utilisation` |
 | `tt_fan_speed_rpm` | RPM (firmware "no reading" values are not emitted) |
 | `tt_axi_clock_mhz`, `tt_arc_clock_mhz` | MHz |
 | `toplike.therm_trip_count` | lifetime count |

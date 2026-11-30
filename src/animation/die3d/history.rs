@@ -4,7 +4,7 @@
 //! The history panel: the last minute of measured telemetry, as sparklines.
 //!
 //! The scene shows the present. This panel shows how the readings moved: it
-//! plots each Blackhole chip's power and the box's PCIe traffic in each
+//! plots each drawn chip's power and the box's PCIe traffic in each
 //! direction over the last 60 seconds, and prints each chip's latest power
 //! and temperature next to its sparkline. Temperature is not plotted. Every
 //! value is a reading from the backend, never an estimate.
@@ -348,6 +348,8 @@ mod tests {
             label: format!("BH{index}"),
             power_w: power,
             arch: Architecture::Blackhole,
+            shape: crate::animation::die3d::layout::DieShape::Blackhole,
+            utilisation: None,
             load: 0.0,
             pcie_in_bps: Some(1.0e6 * index as f64),
             pcie_out_bps: None,

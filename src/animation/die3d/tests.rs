@@ -475,31 +475,32 @@ fn render_with_no_devices_does_not_panic() {
     }
     let lines = v.render(None, 0.6);
     assert_eq!(lines.len(), 1);
-    assert!(text(&lines)[0].contains("no Tenstorrent device"));
+    assert!(text(&lines)[0].contains("no device found"));
 }
 
 #[test]
-fn a_non_blackhole_device_is_named_in_the_footer() {
-    // Two single-chip cards: a p150 (drawn) and an n150 (not drawn).
-    let b = Fake::boards(&["p150", "n150"], Some(TDP));
+fn a_device_with_no_die_is_named_in_the_footer() {
+    // Two single-chip cards: a p150 (drawn) and a Grayskull e150, which the
+    // view has no die for.
+    let b = Fake::boards(&["p150", "e150"], Some(TDP));
     let mut v = Die3dView::new(150, 42);
     v.update(&b, None, 0.0);
     let lines = v.render(None, 0.0);
     assert_eq!(lines.len(), 42);
     assert!(
-        footer(&lines).contains("chip 1: Wormhole (not drawn)"),
+        footer(&lines).contains("chip 1: Grayskull (not drawn)"),
         "{}",
         footer(&lines)
     );
-    // With no Blackhole at all: the hint plus the same note, nothing else.
-    let b = Fake::boards(&["n300", "n300"], Some(TDP));
+    // With nothing to draw at all: the hint plus the same note, nothing else.
+    let b = Fake::boards(&["e150", "e150"], Some(TDP));
     let mut v = Die3dView::new(150, 42);
     v.update(&b, None, 0.0);
     let t = text(&v.render(None, 0.0));
     assert_eq!(t.len(), 2, "{t:?}");
-    assert!(t[0].contains("Blackhole"));
-    assert!(t[1].contains("chip 0: Wormhole (not drawn)"));
-    assert!(t[1].contains("chip 1: Wormhole (not drawn)"));
+    assert!(t[0].contains("no die to draw"), "{t:?}");
+    assert!(t[1].contains("chip 0: Grayskull (not drawn)"));
+    assert!(t[1].contains("chip 1: Grayskull (not drawn)"));
 }
 
 #[test]
@@ -1449,12 +1450,18 @@ fn the_footer_says_estimate_until_per_tile_data_exists() {
     let all: Vec<ChipInputs> = v.chips.concat();
     assert!(!has_per_tile_data(&all));
     assert!(footer(&v.render(None, 0.0)).contains(ESTIMATE_LABEL));
-    // Measured data on one chip: the label goes. At 0.1, past the 1/20 s
-    // for which `render` would return the frame it drew at 0.0: the data
-    // is set here directly, not through a key or a change of boards.
+    // Measured data on one chip: the label stays, the other chips are still
+    // estimates. At 0.1 and 0.2, each past the 1/20 s for which `render`
+    // would return the frame it drew before: the data is set here directly,
+    // not through a key or a change of boards.
     v.chips[1][0].tile_flow = Some(HashMap::new());
     assert!(has_per_tile_data(&v.chips.concat()));
-    assert!(!footer(&v.render(None, 0.1)).contains(ESTIMATE_LABEL));
+    assert!(footer(&v.render(None, 0.1)).contains(ESTIMATE_LABEL));
+    // Measured data on every chip: the label goes.
+    for chip in v.chips.iter_mut().flatten() {
+        chip.tile_flow = Some(HashMap::new());
+    }
+    assert!(!footer(&v.render(None, 0.2)).contains(ESTIMATE_LABEL));
 }
 
 #[test]
@@ -2200,10 +2207,9 @@ fn status_text(v: &Die3dView, now: f64) -> String {
 
 #[test]
 fn the_caption_is_never_cut_and_the_note_never_left_as_a_stub() {
-    // The mock's devices: a Grayskull and a Wormhole not drawn, one
-    // Blackhole drawn. Cuts by hand collect resting and transition
+    // Two Grayskull chips not drawn, one Blackhole drawn. Cuts by hand collect resting and transition
     // captions, short and long (`top-down, ...` is the longest name).
-    let b = Fake::boards(&["e150", "n150", "p150"], Some(TDP));
+    let b = Fake::boards(&["e150", "e75", "p150"], Some(TDP));
     let mut v = Die3dView::new(150, 42);
     v.update(&b, None, 0.0);
     let note = v.undrawn_note();
@@ -2613,14 +2619,14 @@ fn a_hand_cut_while_a_scene_switch_is_pending_never_spins_or_jumps_mid_turn() {
 
 #[test]
 fn the_caption_outranks_the_not_drawn_note_during_a_cut() {
-    // As in the mock: a Grayskull and a Wormhole the view does not draw,
-    // and one Blackhole that it does.
-    let b = Fake::boards(&["e150", "n150", "p150"], Some(TDP));
+    // Two Grayskull chips the view does not draw, and one Blackhole that
+    // it does.
+    let b = Fake::boards(&["e150", "e75", "p150"], Some(TDP));
     let mut v = Die3dView::new(150, 42);
     v.update(&b, None, 0.0);
     let note = v.undrawn_note();
     assert!(
-        note.contains("Grayskull") && note.contains("Wormhole"),
+        note.contains("chip 0: Grayskull") && note.contains("chip 1: Grayskull"),
         "{note}"
     );
     v.director.set_transition_mode(TransitionMode::Spin);
@@ -2880,10 +2886,10 @@ fn has_panel(lines: &[Line<'static>]) -> bool {
 }
 
 #[test]
-fn the_panel_lists_each_blackhole_chip_with_its_latest_values() {
-    // A p150 (drawn) and an n150 (not drawn). The PCIe rates are per
+fn the_panel_lists_each_drawn_chip_with_its_latest_values() {
+    // A p150 (drawn) and a Grayskull e150 (not drawn). The PCIe rates are per
     // device in the fake; the box's total counts the drawn chip only.
-    let mut b = Fake::boards(&["p150", "n150"], Some(TDP));
+    let mut b = Fake::boards(&["p150", "e150"], Some(TDP));
     b.pcie = Some(PcieBandwidth {
         rx_bytes_per_sec: 1.23e9,
         tx_bytes_per_sec: 3.1e8,
@@ -2913,7 +2919,7 @@ fn the_panel_lists_each_blackhole_chip_with_its_latest_values() {
     assert!(rows[3].trim_start().starts_with('\u{25b2}'), "{rows:#?}");
     assert!(rows[3].ends_with("310 MB/s"), "{rows:#?}");
     // Nothing for the chip the view does not draw, and nothing more.
-    assert!(rows.iter().all(|r| !r.contains("WH")), "{rows:#?}");
+    assert!(rows.iter().all(|r| !r.contains("GS")), "{rows:#?}");
     assert_eq!(rows[4], "", "{rows:#?}");
     // At most six chips: eight p300 chips list BH0 to BH5.
     let b = Fake::boards(&["p300"; 8], Some(TDP));

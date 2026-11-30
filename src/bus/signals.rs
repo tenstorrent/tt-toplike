@@ -26,7 +26,16 @@ pub const PCIE_IN_BPS: &str = "toplike.pcie.in_bps";
 /// PCIe bytes per second flowing out of the chip. Absent when the backend has no counters.
 pub const PCIE_OUT_BPS: &str = "toplike.pcie.out_bps";
 
+/// Utilisation of the whole device, 0 to 1. Only a backend that measures it
+/// sends it (`TelemetryBackend::unit_loads`: the host backend's CPU, GPU and
+/// neural engine). A Tenstorrent chip never carries it.
+pub const UTILISATION: &str = "toplike.utilisation";
+
 // ---- Slow lane, chip entity (only when changed) ------------------------
+
+/// How many equal compute units the device has (logical CPU cores, GPU
+/// cores). Sent with [`UTILISATION`], by the same backends only.
+pub const UNIT_COUNT: &str = "toplike.unit_count";
 
 /// Board power in watts.
 pub const BOARD_POWER_W: &str = "toplike.board_power_w";

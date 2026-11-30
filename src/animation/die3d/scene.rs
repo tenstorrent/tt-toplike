@@ -13,7 +13,7 @@
 //! is the slot where measured per-tile data goes; when it is `Some`, every tile
 //! reads its heat from it (see [`tile_value`]).
 
-use super::layout::{tensix_mask_to_die_cols, DieLayout, Tile, TileKind};
+use super::layout::{tensix_mask_to_die_cols, DieLayout, DieShape, Tile, TileKind, UnitGrid};
 use super::overlay::{ChipFx, FxMap};
 use super::palette;
 use super::raster::{draw_block, Iso, PixelBuf};
@@ -80,6 +80,14 @@ pub struct ChipInputs {
     /// that is not a finite number.
     pub power_w: Option<f32>,
     pub arch: Architecture,
+    /// Which die the chip is drawn as (see `layout`).
+    pub shape: DieShape,
+    /// Utilisation of the whole device, 0..1, when the backend measures it
+    /// (`TelemetryBackend::unit_loads`: the host's CPU, GPU and neural
+    /// engine). `load` is then this number, and the view leaves it alone
+    /// instead of replacing it with power relative to idle. `None` for a
+    /// Tenstorrent chip, which reports no utilisation.
+    pub utilisation: Option<f32>,
     /// Activity, 0..1. [`chip_inputs`] fills it with power over TDP (`0.0`
     /// when either is unknown). `Die3dView` replaces that with the chip's
     /// power relative to its own idle over the last day once it has a few
@@ -101,7 +109,10 @@ pub struct ChipInputs {
     /// `enabled_tensix_col` mask: a clear bit is a harvested column.
     pub enabled_tensix_col: Option<u32>,
     /// Measured per-tile heat, keyed by noc0 coordinate, one value per NoC
-    /// (0..1). Always `None` from [`chip_inputs`] in tier 0; tier 1 fills it.
+    /// (0..1). `None` from [`chip_inputs`] for a Tenstorrent chip in tier 0;
+    /// tier 1 fills it. For a unit grid whose backend measures each unit (CPU
+    /// cores), [`chip_inputs`] fills it with each pad's utilisation, the same
+    /// value in both slots.
     pub tile_flow: Option<HashMap<(u8, u8), [f32; 2]>>,
 }
 
@@ -116,23 +127,80 @@ pub(crate) fn chip_tdp(backend: &dyn TelemetryBackend, device: &Device) -> Optio
         .filter(|v| *v > 0.0)
 }
 
+/// A unit-grid device's name in the scene. The host backend names its
+/// devices by `board_type`: `cpu-0` is `CPU0`, `apple-gpu` is `GPU` and
+/// `apple-ane` is `ANE`. Anything else keeps `Device::short_label`.
+fn unit_label(device: &Device) -> String {
+    let board = device.board_type.to_ascii_lowercase();
+    if let Some(n) = board.strip_prefix("cpu-") {
+        format!("CPU{n}")
+    } else if board.ends_with("-gpu") {
+        "GPU".to_string()
+    } else if board.ends_with("-ane") {
+        "ANE".to_string()
+    } else {
+        device.short_label()
+    }
+}
+
+/// Each pad's utilisation from the per-unit readings `per_unit`: the mean of
+/// the pad's `group` consecutive units, keyed by the pad's grid position (the
+/// `noc0` of its tiles, see `DieLayout::of`). A reading that is not a finite
+/// number counts as 0.
+fn pad_loads(per_unit: &[f32], grid: &UnitGrid) -> HashMap<(u8, u8), [f32; 2]> {
+    per_unit
+        .chunks(grid.group)
+        .take(grid.pads)
+        .enumerate()
+        .map(|(p, units)| {
+            let sum: f32 = units.iter().filter(|l| l.is_finite()).sum();
+            let mean = (sum / units.len() as f32).clamp(0.0, 1.0);
+            (((p % grid.cols) as u8, (p / grid.cols) as u8), [mean, mean])
+        })
+        .collect()
+}
+
 /// Read one chip's scene inputs from a backend. Reads only data the backend
 /// already holds, nothing new is requested from the device.
+///
+/// The die is `DieShape::of(device)`; a device with no shape is read as a
+/// Blackhole die, and the view does not pass one. For a unit grid the backend's
+/// `unit_loads`, when it has them, give the exact unit count, the load (the
+/// device's utilisation) and, where units are measured one by one, the
+/// per-tile heat.
 pub fn chip_inputs(backend: &dyn TelemetryBackend, device: &Device) -> ChipInputs {
     let idx = device.index;
     let telem = backend.telemetry(idx);
     let smbus = backend.smbus_telemetry(idx);
-    let load = match (telem.map(|t| t.power_w()), chip_tdp(backend, device)) {
+    let mut load = match (telem.map(|t| t.power_w()), chip_tdp(backend, device)) {
         (Some(p), Some(tdp)) if p.is_finite() => (p / tdp).clamp(0.0, 1.0),
         _ => 0.0,
     };
+    let mut shape = DieShape::of(device).unwrap_or(DieShape::Blackhole);
+    let (mut utilisation, mut tile_flow) = (None, None);
+    if let (DieShape::Units { .. }, Some(units)) = (shape, backend.unit_loads(idx)) {
+        shape = DieShape::units(units.count);
+        if units.overall.is_finite() {
+            load = units.overall.clamp(0.0, 1.0);
+            utilisation = Some(load);
+        }
+        if let (DieShape::Units { n }, Some(per_unit)) = (shape, units.per_unit.as_ref()) {
+            tile_flow = Some(pad_loads(per_unit, &UnitGrid::for_units(n as usize)));
+        }
+    }
     let pcie = backend.pcie_bandwidth(idx);
     ChipInputs {
         index: idx,
         // `short_label` is the architecture abbreviation and the index: BH0.
-        label: device.short_label(),
+        label: if shape.is_tenstorrent() {
+            device.short_label()
+        } else {
+            unit_label(device)
+        },
         power_w: telem.and_then(|t| t.power).filter(|p| p.is_finite()),
         arch: device.architecture,
+        shape,
+        utilisation,
         load,
         pcie_in_bps: pcie.map(|p| p.rx_bytes_per_sec),
         pcie_out_bps: pcie.map(|p| p.tx_bytes_per_sec),
@@ -143,7 +211,7 @@ pub fn chip_inputs(backend: &dyn TelemetryBackend, device: &Device) -> ChipInput
         eth_known: smbus.and_then(|s| s.eth_live_status).is_some(),
         temp_c: telem.and_then(|t| t.asic_temperature),
         enabled_tensix_col: smbus.and_then(|s| s.enabled_tensix_col),
-        tile_flow: None,
+        tile_flow,
     }
 }
 
@@ -652,12 +720,15 @@ pub(super) fn board_band_origin(die: usize) -> (usize, usize) {
     (0, die * BOARD_BAND)
 }
 
-/// Harvested die columns of every chip, in chip order.
+/// Harvested die columns of every chip, in chip order. Only a Blackhole die
+/// has any: the mask rule was measured on Blackhole (`tensix_mask_to_die_cols`),
+/// and Wormhole harvests rows, which no reading here reports.
 pub(super) fn harvested_columns(chips: &[ChipInputs]) -> Vec<Vec<u8>> {
     chips
         .iter()
         .map(|c| {
             c.enabled_tensix_col
+                .filter(|_| c.shape == DieShape::Blackhole)
                 .map(tensix_mask_to_die_cols)
                 .unwrap_or_default()
         })
@@ -700,7 +771,7 @@ pub(super) fn draw_die_tile(
     at: (i32, i32),
     visits: &mut HashMap<(usize, i32, i32), usize>,
 ) {
-    let layout = DieLayout::blackhole();
+    let layout = DieLayout::of(die.chip.shape);
     let (cx, cy) = at;
     let (s, n, t, chip) = (ctx.s, ctx.n, ctx.t, die.chip);
     let blocks = |h: f32| ctx.blocks(h);
@@ -801,15 +872,22 @@ pub(super) fn draw_die_tile(
             }
         }
     }
-    // GDDR blocks, taller and brighter as the memory warms. With the bus,
-    // each row takes its own channel's reading (see `gddr_channel`).
-    let side = gx == -(MARGIN_X as i32) || gx == layout.cols as i32 + 1;
+    // The rest is the card around the die and its PCIe traffic, which only a
+    // Tenstorrent chip has.
+    if !layout.card_parts {
+        return;
+    }
+    // GDDR blocks, taller and brighter as the memory warms, two columns
+    // outside the die's own first and last column. With the bus, each row
+    // takes its own channel's reading (see `gddr_channel`).
+    let (west, east) = (layout.span_x.0 as i32, layout.span_x.1 as i32);
+    let side = gx == west - MARGIN_X as i32 || gx == east + MARGIN_X as i32;
     if let Some(row) = GDDR_ROWS
         .iter()
         .position(|&r| gy >= r && gy < r + 2)
         .filter(|_| side)
     {
-        let channel = gddr_channel(gx >= 0, row);
+        let channel = gddr_channel(gx > west, row);
         let (h, colour) = gddr_rgb(
             &ctx.pal,
             chip.gddr_heat,
@@ -1029,6 +1107,8 @@ mod tests {
             label: "BH0".to_string(),
             power_w: Some(load * 150.0),
             arch: Architecture::Blackhole,
+            shape: crate::animation::die3d::layout::DieShape::Blackhole,
+            utilisation: None,
             load,
             pcie_in_bps: None,
             pcie_out_bps: None,

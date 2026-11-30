@@ -678,3 +678,36 @@ fn plan_takes_a_crossing_after_the_sage_and_before_rest() {
     let q = plan(&world, &hero, &[cross(2), rest, explore], &mut rng);
     assert_eq!(q.verb, Verb::Rest);
 }
+
+#[test]
+fn the_hero_of_an_idle_device_rests_and_a_busy_one_explores() {
+    let world = world_of(floor_for(0));
+    let mut hero = Hero::new("Core".to_string(), 0, world.floors[0].entrance, 0);
+    let verb = |hero: &Hero| plan(&world, hero, &everyday_hooks(), &mut Pcg32::from_seed(1)).verb;
+    // No utilisation reported (every Tenstorrent chip): explore, as before.
+    assert_eq!(hero.load, None);
+    assert_eq!(verb(&hero), Verb::Explore);
+    // An idle device: rest. A busy one: explore.
+    hero.load = Some(0.0);
+    assert_eq!(verb(&hero), Verb::Rest);
+    hero.load = Some(crate::quest::IDLE_BELOW);
+    assert_eq!(verb(&hero), Verb::Explore);
+    hero.load = Some(0.8);
+    assert_eq!(verb(&hero), Verb::Explore);
+}
+
+#[test]
+fn load_is_the_mean_of_the_utilisation_trail_or_none() {
+    let c = chip();
+    let mut book = TrailBook::new();
+    assert_eq!(load(&book, &c), None);
+    // Another signal does not make a load.
+    book.push(&c, "tt_tdp_w", 40.0);
+    assert_eq!(load(&book, &c), None);
+    book.push(&c, UTILISATION, 0.5);
+    assert_eq!(load(&book, &c), Some(0.5));
+    // Out of range readings are clamped.
+    let mut high = TrailBook::new();
+    high.push(&c, UTILISATION, 7.0);
+    assert_eq!(load(&high, &c), Some(1.0));
+}

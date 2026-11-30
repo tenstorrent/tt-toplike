@@ -52,7 +52,11 @@
 //! a chip is Blackhole when its key contains `blackhole` (any case) or when it
 //! has reported `toplike.enabled_tensix_col`, a register that only Blackhole
 //! telemetry carries (`src/models/telemetry.rs` in the root crate says so).
-//! Every other chip is [`Arch::Generic`]. A world takes its floors from the
+//! Every other chip is [`Arch::Generic`]. A generic chip that has reported
+//! `toplike.unit_count` (only the host backend's devices do: a CPU, a GPU,
+//! a neural engine) gets a floor sized by that count
+//! ([`FloorSpec::for_units`]); any other generic chip, Wormhole included,
+//! keeps the default 16 x 10 floor. A world takes its floors from the
 //! specs at its birth and keeps them for its life. Each portal of a floor
 //! belongs to one Ethernet port, a live port of the chip's mask at the
 //! world's birth ([`FloorSpec::portal_ports`], [`maze::Floor::portals`]).
@@ -492,7 +496,7 @@ use crate::chronicle::{
 };
 use crate::event::{Biome, EndWhy, SagaEvent};
 use crate::hero::{
-    push_temperature, vitality, Cause, Hero, Transit, ASIC_TEMPERATURE, HEARTBEAT_ALIVE,
+    load, push_temperature, vitality, Cause, Hero, Transit, ASIC_TEMPERATURE, HEARTBEAT_ALIVE,
     HEARTBEAT_GRACE_TICKS, TRANSIT_TICKS, VITALITY_SIGNALS,
 };
 use crate::links::Links;
@@ -582,6 +586,9 @@ pub const HARVESTING_STATE: &str = "toplike.harvesting_state";
 pub const ENABLED_TENSIX_COL: &str = "toplike.enabled_tensix_col";
 /// The Ethernet live-link mask on a chip.
 pub const ETH_LIVE_MASK: &str = "toplike.eth.live_mask";
+/// How many equal compute units a device has. Only the host backend's
+/// devices report it; see "Floors" in the module comment.
+pub const UNIT_COUNT: &str = "toplike.unit_count";
 
 /// Where the saga's records come from. It decides the mark on the title and
 /// the first chronicle line (spec 3.9).
@@ -755,6 +762,8 @@ struct ChipSeen {
     harvesting: Option<u64>,
     tensix_cols: Option<u64>,
     eth_live_mask: Option<u64>,
+    /// The last `toplike.unit_count`, if the chip has reported one.
+    units: Option<u64>,
     /// Whether the last `toplike.eth.live_mask` sample was marked
     /// `Estimated` (every `--mock` reading is). A crossing through this
     /// chip's port then carries the `~` mark (spec 3.9).
@@ -1174,6 +1183,7 @@ impl Saga {
         match signal {
             HARVESTING_STATE => self.topo_dirty |= changed(&mut seen.harvesting),
             ENABLED_TENSIX_COL => self.topo_dirty |= changed(&mut seen.tensix_cols),
+            UNIT_COUNT => self.topo_dirty |= changed(&mut seen.units),
             ETH_LIVE_MASK => {
                 self.topo_dirty |= changed(&mut seen.eth_live_mask);
                 seen.mask_estimated = estimated;
@@ -1344,6 +1354,9 @@ impl Saga {
             .map(|(chip, seen)| {
                 let blackhole = seen.tensix_cols.is_some()
                     || chip.as_str().to_lowercase().contains("blackhole");
+                if let (false, Some(units)) = (blackhole, seen.units) {
+                    return FloorSpec::for_units(chip, units, seen.eth_live_mask);
+                }
                 let arch = if blackhole {
                     Arch::Blackhole
                 } else {
@@ -1682,6 +1695,7 @@ impl Saga {
         let floor_at = self.state.party[i].hero.floor as usize;
         if let Some(chip) = self.state.world.chips.get(floor_at) {
             self.state.party[i].hero.vitality = vitality(&self.trails, chip);
+            self.state.party[i].hero.load = load(&self.trails, chip);
         }
         if let Some(t) = self.state.party[i].hero.transit.clone() {
             self.transit_tick(i, t);
