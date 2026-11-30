@@ -6221,7 +6221,7 @@ const DIE3D_EXPLAIN_TEXT: &[&str] = &[
     crate::animation::DIE3D_DISPLAY_NAME,
     "",
     "Each board in isometric 3D, from live telemetry:",
-    "Blackhole, Wormhole, or with --host this CPU and GPU.",
+    "Blackhole, Wormhole, or --host CPU, GPU, ANE.",
     crate::animation::DIE3D_NAME_STORY,
     "",
     "Tiles glow with activity, relative to each chip's own",

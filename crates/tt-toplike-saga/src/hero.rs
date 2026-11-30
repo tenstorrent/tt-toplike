@@ -112,14 +112,7 @@ pub fn load(trails: &TrailBook, chip: &EntityKey) -> Option<f32> {
         return None;
     }
     let mean = trail.mean();
-    let clamped = if mean < 0.0 {
-        0.0
-    } else if mean > 1.0 {
-        1.0
-    } else {
-        mean
-    };
-    Some(clamped as f32)
+    Some(mean.clamp(0.0, 1.0) as f32)
 }
 
 // The trail book reserves one slot per vitality series.
