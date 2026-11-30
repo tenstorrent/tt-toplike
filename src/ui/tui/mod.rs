@@ -525,12 +525,12 @@ fn leaves_insights(prev: DisplayMode, next: DisplayMode) -> bool {
     prev == DisplayMode::Insights && next != DisplayMode::Insights
 }
 
-/// True when any device is a Blackhole chip, the only kind the Die 3D scene
-/// draws. Without one the inset has nothing to show, so none is made.
-fn has_blackhole_chip(devices: &[crate::models::Device]) -> bool {
-    devices
-        .iter()
-        .any(|d| d.architecture == crate::models::Architecture::Blackhole)
+/// True when the Die 3D scene has a die to draw for any device: a Blackhole
+/// or Wormhole chip, or a host device with a unit grid (see
+/// `Die3dView::draws`). Without one the inset has nothing to show, so none
+/// is made.
+fn has_drawable_chip(devices: &[crate::models::Device]) -> bool {
+    devices.iter().any(crate::animation::Die3dView::draws)
 }
 
 /// Resize the Insights inset in place to `rect`, when it exists and the rect
@@ -646,9 +646,9 @@ const ROTATE_PROBE_EVERY: Duration = Duration::from_secs(3);
 
 /// Whether the rotation stops at `mode`. Training and the Inference Monitor are
 /// about a workload, so they are visited only while one exists: a model
-/// starting or serving, or a training run. Die 3D draws Blackhole boards only,
-/// so it is visited only when the box has one (`die3d`); on any other box it
-/// would show a hint line. Every other view draws live telemetry and is always
+/// starting or serving, or a training run. Die 3D is visited only when the
+/// box has a device it draws (`die3d`, from `has_drawable_chip`); on any
+/// other box it would show a hint line. Every other view draws live telemetry and is always
 /// visited.
 fn rotation_visits(mode: DisplayMode, training: bool, inference: bool, die3d: bool) -> bool {
     match mode {
@@ -1261,7 +1261,7 @@ fn run_app(
     let mut saga_party = saga_view::PartyMemory::new();
     // The Die 3D inset beside the Insights process table (see
     // `insights_inset_rect`), with its own clock. It exists only on Insights,
-    // once there is room and a Blackhole chip; it is hidden but kept while
+    // once there is room and a chip it draws; it is hidden but kept while
     // the terminal is too small, and dropped on leaving Insights.
     let mut insights_inset: Option<crate::animation::Die3dView> = None;
     // What the bus puts on the Grid cells and the Insights panel rules
@@ -1841,7 +1841,7 @@ fn run_app(
                     if sync_inset(
                         &mut insights_inset,
                         rect,
-                        has_blackhole_chip(backend.devices()),
+                        has_drawable_chip(backend.devices()),
                     ) {
                         if let Some(view) = insights_inset.as_mut() {
                             // `/theme` may have changed since the last tick.
@@ -2236,7 +2236,7 @@ fn run_app(
                         display_mode,
                         rotation_activity.wants_training(),
                         rotation_activity.inference,
-                        has_blackhole_chip(backend.devices()),
+                        has_drawable_chip(backend.devices()),
                     );
                     force_redraw = true;
                 }
@@ -6220,8 +6220,8 @@ fn defrag_legend_lines(
 const DIE3D_EXPLAIN_TEXT: &[&str] = &[
     crate::animation::DIE3D_DISPLAY_NAME,
     "",
-    "Each Blackhole board in isometric 3D, one block per die,",
-    "from live telemetry; other chips are not drawn.",
+    "Each board in isometric 3D, from live telemetry:",
+    "Blackhole, Wormhole, or --host CPU, GPU, ANE.",
     crate::animation::DIE3D_NAME_STORY,
     "",
     "Tiles glow with activity, relative to each chip's own",
@@ -11236,10 +11236,10 @@ mod display_mode_tests {
         }
     }
 
-    /// Die 3D draws Blackhole boards only, so the rotation stops there only
-    /// when the box has one. On any other box it would show a hint line.
+    /// The rotation stops at Die 3D only when the box has a device it draws.
+    /// On any other box it would show a hint line.
     #[test]
-    fn the_rotation_visits_die3d_only_with_a_blackhole_chip() {
+    fn the_rotation_visits_die3d_only_with_a_drawable_chip() {
         use super::next_rotation_mode_for;
         let lap = |die3d: bool| -> Vec<DisplayMode> {
             let mut seen = vec![DisplayMode::Insights];
@@ -14602,7 +14602,7 @@ mod insights_inset_tests {
         assert!(sync_inset(
             &mut inset,
             rect,
-            has_blackhole_chip(&backend.devices)
+            has_drawable_chip(&backend.devices)
         ));
         let r = rect.unwrap();
         assert_eq!(
@@ -14620,7 +14620,7 @@ mod insights_inset_tests {
     fn a_resize_below_the_threshold_hides_it_and_keeps_the_view() {
         let mut backend = Fixed::new(2);
         backend.telem[0].power = Some(120.0);
-        let blackhole = has_blackhole_chip(&backend.devices);
+        let blackhole = has_drawable_chip(&backend.devices);
         let mut inset = None;
         let rect = inset_rect_for(150, 42, &backend.devices, None);
         assert!(sync_inset(&mut inset, rect, blackhole));
@@ -14665,10 +14665,21 @@ mod insights_inset_tests {
     }
 
     #[test]
-    fn no_blackhole_chip_means_no_inset() {
-        let devices = wormhole_devices(2);
-        assert!(!has_blackhole_chip(&devices));
-        assert!(has_blackhole_chip(&Fixed::new(1).devices));
+    fn no_drawable_chip_means_no_inset() {
+        // Grayskull has no die in the view; Blackhole and Wormhole do, and so
+        // does a host device with a unit grid.
+        let mut devices = wormhole_devices(2);
+        assert!(has_drawable_chip(&devices));
+        for d in &mut devices {
+            d.board_type = "e75".to_string();
+            d.architecture = crate::models::Architecture::Grayskull;
+        }
+        assert!(!has_drawable_chip(&devices));
+        assert!(has_drawable_chip(&Fixed::new(1).devices));
+        let mut cpu = Device::new(0, "cpu-0".to_string(), "socket:0".to_string(), "".into());
+        assert!(!has_drawable_chip(std::slice::from_ref(&cpu)));
+        cpu.grid_override = Some((4, 4));
+        assert!(has_drawable_chip(std::slice::from_ref(&cpu)));
         let rect = inset_rect_for(150, 42, &devices, None);
         assert!(rect.is_some(), "there is room; only the chip is missing");
         let mut none = None;

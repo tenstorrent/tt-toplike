@@ -344,7 +344,7 @@ This example is `arcade_layout::example_rows()`; the bench draws it as `arcade-p
 | `castle` | Memory Castle: DDR, L2 and L1 as a dungeon of particles | 1 x 1 |
 | `flow` | Memory Flow: NoC particles and the DDR perimeter | 1 x 1 |
 | `defrag` | the GDDR block map | 1 x 1 |
-| `die3d` | the Wafer Waffler view of each Blackhole board, with its bus overlay (`waffler` is accepted as another name) | 16 x 6 |
+| `die3d` | the Wafer Waffler view of each board (Blackhole, Wormhole, or with `--host` the CPU, GPU and, on a Mac, the Neural Engine), with its bus overlay (`waffler` is accepted as another name) | 16 x 6 |
 | `training` | the Training view; `no training run` when there is none | 20 x 10 |
 | `inference` | the `i` view's serving snake; `no inference server` when none is up or coming up | 24 x 8 |
 | `saga` | the Saga view's map and HUD, with a chronicle strip from 60 x 12; a note before the first world | 20 x 6 |

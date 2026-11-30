@@ -81,6 +81,51 @@ const GENERIC_VAULTS_PER_SIDE: u8 = 2;
 /// The ports of a non-Blackhole floor whose mask is not known.
 const GENERIC_PORTAL_PORTS: [u8; 2] = [0, 1];
 
+/// The tile slot a unit floor is laid out in: the size of a Blackhole die,
+/// which is also the largest floor a chip gets.
+const UNIT_SLOT: (u16, u16) = (BLACKHOLE_COLS as u16, BLACKHOLE_ROWS as u16);
+
+/// The tile footprint `(cols, rows)` of a device with `units` equal compute
+/// units (CPU logical cores, GPU cores): the footprint of the pads the Wafer
+/// Waffler draws for it.
+///
+/// This is the arithmetic of `UnitGrid::for_units` in the root crate's
+/// `src/animation/die3d/layout.rs`, copied because this crate cannot depend
+/// on the root crate. The root crate's test
+/// `a_unit_floor_has_the_footprint_of_the_waffler_die` holds the two
+/// together. In words: up to 204 units get a pad each and more share pads;
+/// the pads form the squarest grid that fits 17 x 12; each pad is up to
+/// 3 x 3 tiles, with one empty tile between pads whenever that fits.
+///
+/// Integer arithmetic only. The result is at least 1 x 1 and at most 17 x 12
+/// for any input.
+pub fn unit_footprint(units: u64) -> (u8, u8) {
+    let (slot_c, slot_r) = (UNIT_SLOT.0 as u64, UNIT_SLOT.1 as u64);
+    let n = units.max(1);
+    let group = n.div_ceil(slot_c * slot_r);
+    let pads = n.div_ceil(group);
+    // The smallest `cols` whose square holds the pads.
+    let mut cols = 1u64;
+    while cols * cols < pads {
+        cols += 1;
+    }
+    let mut rows = pads.div_ceil(cols);
+    while rows > slot_r {
+        cols += 1;
+        rows = pads.div_ceil(cols);
+    }
+    let fits = |pad: u64, gap: u64| {
+        cols * (pad + gap) - gap <= slot_c && rows * (pad + gap) - gap <= slot_r
+    };
+    let (pad, gap) = [3u64, 2, 1]
+        .into_iter()
+        .find(|&pad| fits(pad, 1))
+        .map_or((1, 0), |pad| (pad, 1));
+    let w = (cols * (pad + gap) - gap).clamp(1, slot_c);
+    let h = (rows * (pad + gap) - gap).clamp(1, slot_r);
+    (w as u8, h as u8)
+}
+
 /// The chip family a floor is drawn for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arch {
@@ -196,6 +241,32 @@ impl FloorSpec {
             west_vaults: BLACKHOLE_VAULTS_PER_SIDE,
             east_vaults: BLACKHOLE_VAULTS_PER_SIDE,
             portal_ports,
+        }
+    }
+
+    /// The floor for a device that reports a unit count
+    /// (`toplike.unit_count`: the host backend's CPU, GPU and neural engine)
+    /// and is not a Blackhole chip. Its size is [`unit_footprint`], so a
+    /// device's floor has the footprint of its die in the Wafer Waffler.
+    ///
+    /// It has no GDDR vaults, because such a device has no GDDR. Its portals
+    /// are the live ports of `eth_live_mask` among the low 16, and none
+    /// without a reading: a device that reports no Ethernet has no way to
+    /// another floor. The architecture stays [`Arch::Generic`].
+    pub fn for_units(chip: &EntityKey, units: u64, eth_live_mask: Option<u64>) -> FloorSpec {
+        let (cols, rows) = unit_footprint(units);
+        FloorSpec {
+            chip: chip.clone(),
+            arch: Arch::Generic,
+            cols: cols.clamp(1, MAX_COLS),
+            rows: rows.clamp(1, MAX_ROWS),
+            dead_cols: Vec::new(),
+            dead_rows: Vec::new(),
+            west_vaults: 0,
+            east_vaults: 0,
+            portal_ports: eth_live_mask
+                .map(|mask| live_ports(mask, GENERIC_ETH_PORTS))
+                .unwrap_or_default(),
         }
     }
 

@@ -2,7 +2,14 @@
 // SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 
 //! Die 3D view: an isometric, pixel-rendered picture of the board and its
-//! Blackhole dies.
+//! dies.
+//!
+//! A die is drawn for every device `layout::DieShape::of` has a shape for:
+//! Blackhole (the measured tile table), Wormhole (its NoC0 grid) and any
+//! device a backend describes as a grid of equal compute units, which is how
+//! the host backend reports a CPU socket, an Apple GPU and the neural engine.
+//! The view was written for Blackhole, and every die still sits in a slot the
+//! size of a Blackhole die (see `layout`).
 //!
 //! Each frame is drawn into an RGB pixel buffer (`raster`, `scene`,
 //! `super_scene`) and converted to terminal cells as braille or half-block
@@ -39,6 +46,8 @@ pub mod palette;
 mod perf_tests;
 pub mod raster;
 pub mod scene;
+#[cfg(test)]
+mod silicon_tests;
 mod summary;
 pub mod super_scene;
 mod switching;
@@ -67,7 +76,7 @@ use ratatui::text::{Line, Span};
 use scene::draw_board_scene;
 use scene::{
     board_band_origin, board_grid, chip_inputs, die_centre, draw_board_scene_in, fit_last_resort,
-    fit_pixels, has_per_tile_data, lift, ChipInputs, Detail, SceneFit, ESTIMATE_LABEL,
+    fit_pixels, lift, ChipInputs, Detail, SceneFit, ESTIMATE_LABEL,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -417,11 +426,12 @@ pub struct Die3dView {
     /// over with [`Die3dView::set_proc_holders`].
     proc_holders: Option<crate::workload::device_holders::ProcHolders>,
     switcher: Switcher,
-    /// Label of each drawn board (boards with at least one Blackhole chip).
+    /// Label of each drawn board (boards with at least one drawn chip).
     labels: Vec<String>,
-    /// The Blackhole chips of each drawn board, read in the last `update`.
+    /// The drawn chips of each drawn board, read in the last `update`.
     chips: Vec<Vec<ChipInputs>>,
-    /// Devices the view does not draw (not Blackhole): index and architecture.
+    /// Devices the view has no die for (`DieShape::of` is `None`): index and
+    /// architecture.
     undrawn: Vec<(usize, Architecture)>,
     /// Each drawn chip's power over the last ten minutes and its idle over
     /// the last day, by device index (a map: indices can be sparse). Its relative load replaces the
@@ -687,6 +697,14 @@ impl Die3dView {
     /// Hand over the last `/proc` scan's device holders. The first list
     /// handed over is history: it starts the process set again and makes no
     /// event, so the view does not cut for every process already running.
+    /// True when the view has a die to draw for `device`: a Blackhole or
+    /// Wormhole chip, or a device its backend gave a unit grid (the host's
+    /// CPU, GPU and neural engine). The TUI asks this before it offers the
+    /// view in the rotation or makes the Insights inset.
+    pub fn draws(device: &crate::models::Device) -> bool {
+        layout::DieShape::of(device).is_some()
+    }
+
     pub fn set_proc_holders(&mut self, holders: crate::workload::device_holders::ProcHolders) {
         if self.proc_holders.is_none() {
             self.detector.forget_processes();
@@ -698,8 +716,9 @@ impl Die3dView {
     /// the trigger detector. A trigger may cut the camera and, in the super
     /// scene, switch to the busy chip's board (see `switching`).
     ///
-    /// Only Blackhole chips are drawn, so only they can trigger a cut; other
-    /// devices are listed in the footer instead.
+    /// Only devices with a die shape are drawn (see [`Die3dView::draws`]),
+    /// so only they can trigger a cut; other devices are listed in the
+    /// footer instead.
     ///
     /// `world` is the signal bus as the TUI reads it (`TuiBus::read`). With
     /// one, the view works out what the bus puts on each drawn chip (model
@@ -720,7 +739,7 @@ impl Die3dView {
         let topology = BoardTopology::from_devices(devices);
         self.undrawn = devices
             .iter()
-            .filter(|d| d.architecture != Architecture::Blackhole)
+            .filter(|d| !Self::draws(d))
             .map(|d| (d.index, d.architecture))
             .collect();
         self.labels.clear();
@@ -731,7 +750,7 @@ impl Die3dView {
                 .chips
                 .iter()
                 .filter_map(|&i| devices.iter().find(|d| d.index == i))
-                .filter(|d| d.architecture == Architecture::Blackhole)
+                .filter(|d| Self::draws(d))
                 .collect();
             // The bus names a chip by its PCI address, never by position.
             self.chip_keys
@@ -925,7 +944,8 @@ impl Die3dView {
         for chip in self.chips.iter_mut().flatten() {
             let scale = self.scales.entry(chip.index).or_default();
             let relative = scale.observe(now, chip.power_w);
-            if scale.ready() && chip.power_w.is_some() {
+            // A measured utilisation already is the load (`chip_inputs`).
+            if scale.ready() && chip.power_w.is_some() && chip.utilisation.is_none() {
                 chip.load = relative;
             }
         }
@@ -1054,7 +1074,7 @@ impl Die3dView {
     /// up: the full layout, with a two-row footer. Below that the clouds go
     /// and the footer is the status line alone; below 60 x 16 the flags and
     /// the footer go too. Where no scene fits, a hint line takes its place.
-    /// With no Blackhole chip it is a hint line plus, when there are other
+    /// With no chip it can draw it is a hint line plus, when there are other
     /// devices, a line naming them.
     ///
     /// About 20 frames a second of view time are drawn, 30 during a cut's
@@ -1119,13 +1139,11 @@ impl Die3dView {
     fn draw(&self, now: f64, fx: &FxMap, bus: bool) -> Vec<Line<'static>> {
         if self.chips.is_empty() {
             if self.undrawn.is_empty() {
-                return vec![hint(format!(
-                    "{DIE3D_DISPLAY_NAME}: no Tenstorrent device found."
-                ))];
+                return vec![hint(format!("{DIE3D_DISPLAY_NAME}: no device found."))];
             }
             return vec![
                 hint(format!(
-                    "{DIE3D_DISPLAY_NAME} draws Blackhole chips only, and none was found."
+                    "{DIE3D_DISPLAY_NAME} has no die to draw for the devices found."
                 )),
                 note(self.undrawn_note()),
             ];
@@ -1600,8 +1618,11 @@ impl Die3dView {
             },
         };
         let mut status = vec![scene];
-        // Per-tile data on any chip of any board lifts the estimate label.
-        if !self.chips.iter().any(|board| has_per_tile_data(board)) {
+        // The estimate label stays until every drawn chip has per-tile data.
+        // A Mac's CPU die is measured per core while its GPU die is a wave
+        // shaped by one utilisation figure, so one measured chip is not
+        // enough to drop the label.
+        if !self.chips.iter().flatten().all(|c| c.tile_flow.is_some()) {
             status.push(ESTIMATE_LABEL.to_string());
         }
         let width = self.cols.saturating_sub(BAR_WIDTH);

@@ -1,6 +1,6 @@
 # tt-toplike Quick Start
 
-**Version**: 0.19.0
+**Version**: 0.20.0
 **Last Updated**: November 4, 2026
 
 ---

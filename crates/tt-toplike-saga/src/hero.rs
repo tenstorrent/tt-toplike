@@ -86,6 +86,11 @@ pub const ASIC_TEMPERATURE: &str = "tt_asic_temperature_celsius";
 /// it once the temperature has settled.
 pub const TEMPERATURE_BASELINE: &str = "saga.temperature_baseline";
 
+/// Utilisation of a whole device, 0 to 1. Only a backend that measures it
+/// sends it (the host backend's CPU, GPU and neural engine); a Tenstorrent
+/// chip never does. See [`load`].
+pub const UTILISATION: &str = "toplike.utilisation";
+
 /// The series [`vitality`] reads. They are pushed with
 /// [`TrailBook::push_reserved`], so a chip that reports many other signal
 /// names still has a trail for each of them (ledger ruling R20).
@@ -95,6 +100,20 @@ pub const VITALITY_SIGNALS: [&str; 4] = [
     TEMPERATURE_BASELINE,
     HEARTBEAT_ALIVE,
 ];
+
+/// How busy `chip` is: the running mean of its [`UTILISATION`] trail (it
+/// moves 1/16 of the way per sample), clamped to 0..1, or `None` when the
+/// chip has never reported one. Load is not health: it never enters
+/// [`vitality`]. It only decides whether a hero with nothing else to do
+/// explores or rests.
+pub fn load(trails: &TrailBook, chip: &EntityKey) -> Option<f32> {
+    let trail = trails.get(chip, UTILISATION)?;
+    if trail.count() == 0 {
+        return None;
+    }
+    let mean = trail.mean();
+    Some(mean.clamp(0.0, 1.0) as f32)
+}
 
 // The trail book reserves one slot per vitality series.
 const _: () = assert!(VITALITY_SIGNALS.len() == crate::stats::RESERVED_TRAILS);
@@ -174,6 +193,10 @@ pub struct Hero {
     pub floor: u8,
     /// 0 to 1. See [`vitality`].
     pub vitality: f32,
+    /// How busy the device of the hero's floor is, 0 to 1, or `None` when
+    /// the device reports no utilisation (every Tenstorrent chip). See
+    /// [`load`]. An idle device's hero rests (`crate::quest::plan`).
+    pub load: Option<f32>,
     /// The tick at which the hero was born.
     pub born_tick: u64,
     pub name: String,
@@ -207,6 +230,7 @@ impl Hero {
             pos,
             floor,
             vitality: 1.0,
+            load: None,
             born_tick,
             name,
             transit: None,

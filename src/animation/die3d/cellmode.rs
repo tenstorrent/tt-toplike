@@ -249,6 +249,8 @@ mod tests {
             label: format!("BH{index}"),
             power_w: power,
             arch: crate::models::Architecture::Blackhole,
+            shape: crate::animation::die3d::layout::DieShape::Blackhole,
+            utilisation: None,
             load: 0.0,
             pcie_in_bps: None,
             pcie_out_bps: None,

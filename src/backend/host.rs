@@ -37,7 +37,7 @@
 //! tt-toplike --host          # shortcut flag
 //! ```
 
-use crate::backend::{BackendConfig, TelemetryBackend};
+use crate::backend::{BackendConfig, TelemetryBackend, UnitLoads};
 use crate::error::{BackendError, BackendResult};
 use crate::models::{Architecture, Device, SmbusTelemetry, Telemetry};
 use chrono::Utc;
@@ -171,6 +171,19 @@ pub struct HostBackend {
     /// Synthesised SMBUS-like telemetry per device (carries DDR channel stubs)
     smbus: HashMap<usize, SmbusTelemetry>,
 
+    /// Utilisation of each device's compute units (see
+    /// `TelemetryBackend::unit_loads`): per logical core for a CPU socket,
+    /// one number for the GPU and the neural engine.
+    unit_loads: HashMap<usize, UnitLoads>,
+
+    /// Samples taken so far, reported as every device's heartbeat. The
+    /// heartbeat of a Tenstorrent chip is a counter that advances while the
+    /// ARC firmware runs, and readers treat one that stops as a stalled chip
+    /// (Saga drains a hero's health, Defrag stops its pulse). This backend
+    /// used to report a constant 1, which those readers saw as stalled. It
+    /// never reports 0: the TUI reads 0 as a dead chip.
+    beats: u32,
+
     /// RAPL: previous energy samples (socket → microjoules)
     prev_rapl_uj: HashMap<usize, u64>,
 
@@ -219,6 +232,8 @@ impl HostBackend {
             devices: Vec::new(),
             telemetry: HashMap::new(),
             smbus: HashMap::new(),
+            unit_loads: HashMap::new(),
+            beats: 1,
             prev_rapl_uj: HashMap::new(),
             prev_rapl_time: std::time::Instant::now(),
             socket_count: 1,
@@ -320,6 +335,15 @@ impl HostBackend {
         // capacity on Apple Silicon — rather than against the dynamically-growing
         // "Alloc system memory", which made the bar read near-full regardless of
         // actual pressure. Falls back to the allocation if total is unavailable.
+        // Measured: the core count and one utilisation figure for the whole GPU.
+        self.unit_loads.insert(
+            idx,
+            UnitLoads {
+                count: cores,
+                overall: (s.util_pct / 100.0).clamp(0.0, 1.0),
+                per_unit: None,
+            },
+        );
         let mem_total = self.sys.total_memory().max(s.mem_alloc_bytes).max(1);
         let fill_pct = ((s.mem_in_use_bytes as f64 / mem_total as f64) * 100.0)
             .min(100.0)
@@ -332,7 +356,7 @@ impl HostBackend {
                 power: None,                      // no-sudo ioreg can't read GPU power
                 asic_temperature: None,
                 aiclk: None,
-                heartbeat: Some(1),
+                heartbeat: Some(self.beats),
                 timestamp: Utc::now(),
                 board_power: None,
             },
@@ -385,6 +409,16 @@ impl HostBackend {
         // viz animates; power carried through directly.
         const NOMINAL_ANE_MAX_W: f64 = 8.0;
         let util = ((watts / NOMINAL_ANE_MAX_W) * 100.0).clamp(0.0, 100.0) as f32;
+        // 16 is Apple's stated core count, not a reading, and the utilisation
+        // is power over the nominal ceiling above.
+        self.unit_loads.insert(
+            idx,
+            UnitLoads {
+                count: 16,
+                overall: util / 100.0,
+                per_unit: None,
+            },
+        );
         self.telemetry.insert(
             idx,
             Telemetry {
@@ -393,7 +427,7 @@ impl HostBackend {
                 power: Some(watts as f32),
                 asic_temperature: None,
                 aiclk: None,
-                heartbeat: Some(1),
+                heartbeat: Some(self.beats),
                 timestamp: Utc::now(),
                 board_power: None,
             },
@@ -417,6 +451,18 @@ impl HostBackend {
         // Average CPU usage across all cores (proxy for "current" / load %)
         let core_count = cpus.len();
         let avg_usage: f32 = cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / core_count as f32;
+
+        // Measured per logical core. With one socket (all this backend
+        // detects) every core belongs to it.
+        let per_core: Vec<f32> = cpus
+            .iter()
+            .map(|c| (c.cpu_usage() / 100.0).clamp(0.0, 1.0))
+            .collect();
+        let unit_loads = UnitLoads {
+            count: core_count,
+            overall: (avg_usage / 100.0).clamp(0.0, 1.0),
+            per_unit: Some(per_core),
+        };
 
         // Max frequency across all cores (proxy for "aiclk")
         let max_freq_mhz = cpus.iter().map(|c| c.frequency()).max().unwrap_or(0) as u32;
@@ -464,12 +510,13 @@ impl HostBackend {
             }),
             asic_temperature: temp_c,
             aiclk: Some(max_freq_mhz),
-            heartbeat: Some(1),
+            heartbeat: Some(self.beats),
             timestamp: Utc::now(),
             board_power: None,
         };
 
         self.telemetry.insert(socket_idx, telem);
+        self.unit_loads.insert(socket_idx, unit_loads);
 
         let smbus = Self::make_smbus_from_ram(&self.sys, socket_idx);
         self.smbus.insert(socket_idx, smbus);
@@ -566,6 +613,8 @@ impl TelemetryBackend for HostBackend {
     }
 
     fn update(&mut self) -> BackendResult<()> {
+        // Advance the heartbeat, skipping 0 on wrap-around.
+        self.beats = self.beats.checked_add(1).unwrap_or(1);
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
 
@@ -592,6 +641,10 @@ impl TelemetryBackend for HostBackend {
 
     fn smbus_telemetry(&self, device_idx: usize) -> Option<&SmbusTelemetry> {
         self.smbus.get(&device_idx)
+    }
+
+    fn unit_loads(&self, device_idx: usize) -> Option<&UnitLoads> {
+        self.unit_loads.get(&device_idx)
     }
 
     fn backend_info(&self) -> String {
@@ -710,6 +763,38 @@ mod tests {
                 "gpu telemetry present"
             );
         }
+    }
+
+    #[test]
+    fn the_host_heartbeat_advances_on_every_update_and_is_never_zero() {
+        let mut backend = HostBackend::new();
+        backend.init().unwrap();
+        let first = backend.telemetry(0).unwrap().heartbeat.unwrap();
+        assert_ne!(first, 0);
+        backend.update().unwrap();
+        let second = backend.telemetry(0).unwrap().heartbeat.unwrap();
+        assert_ne!(
+            second, first,
+            "a constant heartbeat reads as a stalled device"
+        );
+        backend.beats = u32::MAX;
+        backend.update().unwrap();
+        assert_eq!(backend.telemetry(0).unwrap().heartbeat, Some(1));
+    }
+
+    #[test]
+    fn host_reports_one_load_per_logical_core() {
+        let mut backend = HostBackend::new();
+        backend.init().unwrap();
+        let cores = backend.sys.cpus().len();
+        let u = backend
+            .unit_loads(0)
+            .expect("the CPU socket has unit loads");
+        assert_eq!(u.count, cores);
+        let per = u.per_unit.as_ref().expect("measured per core");
+        assert_eq!(per.len(), cores);
+        assert!(per.iter().all(|l| (0.0..=1.0).contains(l)), "{per:?}");
+        assert!((0.0..=1.0).contains(&u.overall));
     }
 
     #[test]

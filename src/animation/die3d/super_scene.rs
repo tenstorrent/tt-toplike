@@ -132,6 +132,8 @@ mod tests {
             label: "BH0".to_string(),
             power_w: Some(load * 150.0),
             arch: Architecture::Blackhole,
+            shape: crate::animation::die3d::layout::DieShape::Blackhole,
+            utilisation: None,
             load,
             pcie_in_bps: Some(40.0e9),
             pcie_out_bps: Some(40.0e9),

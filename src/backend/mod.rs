@@ -301,6 +301,18 @@ pub trait TelemetryBackend: Send + Sync {
         &[]
     }
 
+    /// How busy a device's compute units are, for a device the backend knows
+    /// as a set of equal units instead of a Tenstorrent die: a CPU socket's
+    /// logical cores, a GPU's cores. Only the host backend implements this;
+    /// every other backend inherits the `None` default, and so does a host
+    /// device over `--remote` (the frame does not carry it).
+    ///
+    /// The Wafer Waffler reads it to size such a device's die and to light
+    /// its tiles (see `animation::die3d::scene::chip_inputs`).
+    fn unit_loads(&self, _device_idx: usize) -> Option<&UnitLoads> {
+        None
+    }
+
     /// Decoded remote process list from the `tt_toplike` frame extension, if
     /// this backend is streaming one.
     ///
@@ -322,6 +334,22 @@ pub trait TelemetryBackend: Send + Sync {
     fn remote_inference(&self) -> Option<Vec<crate::backend::RemoteInference>> {
         None
     }
+}
+
+/// Utilisation of one device's compute units (see
+/// [`TelemetryBackend::unit_loads`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitLoads {
+    /// How many units the device has. Exact where the source reports it
+    /// (logical CPU cores, `gpu-core-count`); the host backend says where it
+    /// is nominal (the neural engine's 16).
+    pub count: usize,
+    /// Utilisation of the whole device, 0..1.
+    pub overall: f32,
+    /// Utilisation of each unit, 0..1, `count` long, when the source measures
+    /// units one by one (CPU cores). `None` when it reports one number for
+    /// the device (an Apple GPU, the neural engine).
+    pub per_unit: Option<Vec<f32>>,
 }
 
 /// Backend configuration options
@@ -429,6 +457,12 @@ impl TelemetryBackend for Box<dyn TelemetryBackend> {
         device_idx: usize,
     ) -> Option<crate::backend::pcie_counters::PcieBandwidth> {
         (**self).pcie_bandwidth(device_idx)
+    }
+
+    // Same rationale again: only `HostBackend` overrides this, and it is
+    // always held boxed.
+    fn unit_loads(&self, device_idx: usize) -> Option<&UnitLoads> {
+        (**self).unit_loads(device_idx)
     }
 
     fn device_processes(&self) -> &[crate::models::DeviceProcess] {

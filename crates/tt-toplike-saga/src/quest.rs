@@ -40,6 +40,10 @@
 //!    (the addendum, section 8.3: after a visit to the sage and before
 //!    rest).
 //! 3. If the hero's vitality is below [`REST_BELOW`], the first rest hook.
+//!    The same when the hero's device reports a utilisation and it is below
+//!    [`IDLE_BELOW`]: the hero of an idle device rests, and explores again
+//!    once the device is busy. Only the host backend's devices report a
+//!    utilisation, so this never applies to a Tenstorrent chip.
 //! 4. The first explore hook.
 //! 5. The first rest hook.
 //! 6. With none of these, the hero rests where it stands, and the quest's
@@ -59,6 +63,11 @@ use crate::world::World;
 
 /// Below this vitality a hero with a rest hook rests before exploring.
 pub const REST_BELOW: f32 = 0.5;
+
+/// Below this utilisation a hero whose device reports one rests before
+/// exploring. An idle laptop CPU averages a few percent, and a GPU or neural
+/// engine with no work reads 0.
+pub const IDLE_BELOW: f32 = 0.05;
 
 /// What a quest is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +169,8 @@ pub fn plan(world: &World, hero: &Hero, hooks: &[Hook], rng: &mut Pcg32) -> Ques
             return quest(hook, cell);
         }
         let rest = first(Verb::Rest);
-        if hero.vitality < REST_BELOW {
+        let idle = hero.load.is_some_and(|l| l < IDLE_BELOW);
+        if hero.vitality < REST_BELOW || idle {
             if let Some(hook) = rest {
                 return quest(hook, nearest_room(&floor.rooms, hero.pos));
             }

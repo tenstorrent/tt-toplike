@@ -99,6 +99,8 @@ mod tests {
             label: format!("BH{i}"),
             power_w: power,
             arch: Architecture::Blackhole,
+            shape: crate::animation::die3d::layout::DieShape::Blackhole,
+            utilisation: None,
             load: 0.0,
             pcie_in_bps: inn,
             pcie_out_bps: out,

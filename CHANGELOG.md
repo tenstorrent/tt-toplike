@@ -17,6 +17,25 @@ git tag                        # released versions
 Releases 0.11.1 through 0.13.9 are recorded only in `debian/changelog`; this
 list is a summary and is not kept for every release.
 
+### 0.20.0
+- The Wafer Waffler draws more than Blackhole. A Wormhole chip gets its own die, from the 10 x 12
+  NoC grid the Grid view's portrait already uses. With `--host` the view draws the machine it runs
+  on: the CPU as one pad per logical core, and on a Mac the GPU and the Neural Engine.
+- CPU pads show measured per-core load. The GPU and the Neural Engine report one figure each, so
+  their dies show the estimate wave, and the footer keeps the estimate label until every drawn die
+  has per-tile data.
+- Limits: the Wormhole die is the NoC grid, which is not a measured placement, and harvested
+  Wormhole rows are not shown. The CPU, GPU and Neural Engine dies are invented arrangements; only
+  the core counts are real. Grayskull is still named in the footer and not drawn.
+- The rotation and the Insights inset now include the Wafer Waffler on any box with a device it
+  draws.
+- Saga with `--host`. The host backend's heartbeat was a constant 1, which Saga read as a stalled
+  device, so every hero sat at zero health. The heartbeat now counts samples. A host device's floor
+  has the footprint of its die in the Wafer Waffler, and its hero rests while the device is idle
+  and explores when it is busy. Two new bus signals carry this, `toplike.utilisation` and
+  `toplike.unit_count`, and only the host backend sends them. Saga on Tenstorrent hardware is
+  unchanged, and so is the digest of any recorded log.
+
 ### 0.19.0
 - Viz plugins. A full-screen view can now be added without touching the rest of the program, in
   two ways. A Rust plugin is a folder under `src/viz/plugins/` that the build finds by itself. A

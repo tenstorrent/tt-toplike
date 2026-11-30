@@ -186,6 +186,9 @@ impl BackendSource {
             put(sig::PCIE_IN_BPS, Value::F64(p.rx_bytes_per_sec));
             put(sig::PCIE_OUT_BPS, Value::F64(p.tx_bytes_per_sec));
         }
+        if let Some(u) = backend.unit_loads(idx) {
+            put(sig::UTILISATION, Value::F64(u.overall as f64));
+        }
         if !signals.is_empty() {
             out(Payload::Sweep(Sweep {
                 entity: key.clone(),
@@ -210,6 +213,10 @@ impl BackendSource {
             if let Some(v) = t.heartbeat {
                 self.slow(key, sig::HEARTBEAT, Value::U64(v as u64), out);
             }
+        }
+        // Before the SMBUS block: a host device may have none.
+        if let Some(u) = backend.unit_loads(idx) {
+            self.slow(key, sig::UNIT_COUNT, Value::U64(u.count as u64), out);
         }
         let Some(s) = backend.smbus_telemetry(idx) else {
             return;
@@ -351,6 +358,7 @@ mod tests {
         smbus: HashMap<usize, SmbusTelemetry>,
         pcie: HashMap<usize, PcieBandwidth>,
         json: Option<String>,
+        units: HashMap<usize, crate::backend::UnitLoads>,
     }
     impl TelemetryBackend for Fake {
         fn init(&mut self) -> BackendResult<()> {
@@ -376,6 +384,9 @@ mod tests {
         }
         fn pcie_bandwidth(&self, i: usize) -> Option<PcieBandwidth> {
             self.pcie.get(&i).copied()
+        }
+        fn unit_loads(&self, i: usize) -> Option<&crate::backend::UnitLoads> {
+            self.units.get(&i)
         }
     }
 
@@ -446,6 +457,50 @@ mod tests {
                 ..Default::default()
             })
         })
+    }
+
+    #[test]
+    fn unit_loads_send_utilisation_every_poll_and_the_count_once() {
+        // Device 0 is a host CPU with unit loads; device 1 is a chip with
+        // none, and must carry neither signal.
+        let (mut f, mut s) = setup(vec![dev(0, A), dev(1, B)]);
+        f.telem.insert(0, full_telem(30.0));
+        f.telem.insert(1, full_telem(40.0));
+        f.units.insert(
+            0,
+            crate::backend::UnitLoads {
+                count: 14,
+                overall: 0.25,
+                per_unit: None,
+            },
+        );
+        let (a, b) = (EntityKey::chip(A), EntityKey::chip(B));
+        let value_in = |v: &[Payload], e: &EntityKey, name: &str| -> Option<Value> {
+            sweeps(v)
+                .into_iter()
+                .find(|w| &w.entity == e)
+                .and_then(|w| {
+                    let i = w.signals.iter().position(|n| n == name)?;
+                    Some(w.values[i].clone())
+                })
+        };
+        let first = poll(&mut s, &f);
+        assert_eq!(
+            value_in(&first, &a, sig::UTILISATION),
+            Some(Value::F64(0.25))
+        );
+        assert_eq!(value_in(&first, &b, sig::UTILISATION), None);
+        let counts = samples(&first, &a, sig::UNIT_COUNT);
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts[0].value, Value::U64(14));
+        assert!(samples(&first, &b, sig::UNIT_COUNT).is_empty());
+        // The second poll: utilisation again, the unchanged count not.
+        let second = poll(&mut s, &f);
+        assert_eq!(
+            value_in(&second, &a, sig::UTILISATION),
+            Some(Value::F64(0.25))
+        );
+        assert!(samples(&second, &a, sig::UNIT_COUNT).is_empty());
     }
 
     #[test]

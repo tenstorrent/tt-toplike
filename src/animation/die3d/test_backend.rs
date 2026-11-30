@@ -23,6 +23,9 @@ pub(super) struct Fake {
     pub(super) pcie: Option<PcieBandwidth>,
     /// Which processes have which devices open.
     pub(super) procs: Vec<DeviceProcess>,
+    /// Unit loads by device index, as the host backend reports them for a
+    /// CPU, GPU or neural engine. Empty for Tenstorrent chips.
+    pub(super) units: std::collections::HashMap<usize, crate::backend::UnitLoads>,
 }
 
 impl Fake {
@@ -72,7 +75,48 @@ impl Fake {
             has_smbus: true,
             pcie: None,
             procs: Vec::new(),
+            units: std::collections::HashMap::new(),
         }
+    }
+
+    /// A host as the host backend reports this kind of machine: a CPU socket
+    /// with one load per logical core (`cpu`), then, with `gpu`, a GPU of
+    /// that many cores and one utilisation figure. No SMBUS TDP and no PCIe.
+    pub(super) fn host(cpu: &[f32], gpu: Option<(usize, f32)>) -> Fake {
+        let mut names = vec!["cpu-0"];
+        if gpu.is_some() {
+            names.push("apple-gpu");
+        }
+        let mut f = Fake::boards(&names, None);
+        let square = |n: usize| {
+            let cols = (n as f64).sqrt().ceil() as usize;
+            (n.div_ceil(cols), cols)
+        };
+        for d in &mut f.devices {
+            d.architecture = crate::models::Architecture::Unknown;
+        }
+        f.devices[0].grid_override = Some(square(cpu.len()));
+        f.units.insert(
+            0,
+            crate::backend::UnitLoads {
+                count: cpu.len(),
+                overall: cpu.iter().sum::<f32>() / cpu.len() as f32,
+                per_unit: Some(cpu.to_vec()),
+            },
+        );
+        if let Some((cores, util)) = gpu {
+            f.devices[1].grid_override = Some(square(cores));
+            f.telem[1].power = None;
+            f.units.insert(
+                1,
+                crate::backend::UnitLoads {
+                    count: cores,
+                    overall: util,
+                    per_unit: None,
+                },
+            );
+        }
+        f
     }
 
     /// Process `pid` opens (or, with [`close`](Self::close_device), loses) device `device`.
@@ -126,6 +170,9 @@ impl TelemetryBackend for Fake {
     }
     fn device_processes(&self) -> &[DeviceProcess] {
         &self.procs
+    }
+    fn unit_loads(&self, i: usize) -> Option<&crate::backend::UnitLoads> {
+        self.units.get(&i)
     }
 }
 

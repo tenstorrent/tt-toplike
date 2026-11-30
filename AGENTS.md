@@ -2509,3 +2509,78 @@ the trait was removed before release, because the host never called it. Docs are
 the docs name and the version pins are checked against the code. The bus (0.2.0) and saga (0.3.0)
 crates did not change; the bus carried no new signal and the party traffic is unchanged (one run: 14.2 KB/s; the 0.18.0
 three-run mean was 16.3 KB/s).
+
+---
+
+## Wafer Waffler on other silicon (Nov 19 2026, branch `waffler-any-silicon`, 0.20.0)
+
+Prompt (Taylor): "can we create a branch that allows the 3d viz to work with other chip types, even
+CPU, GPU, or other silicon". Asked what it was for: "this mac. wormhole would be good to support
+too. let's try it". No design doc was written; the user chose to try it directly.
+
+Decisions:
+- Every die is drawn in the same 17 x 12 slot, the size of a Blackhole die. A smaller die sits in
+  the middle of the slot. The camera, the fit, the flags and the board grid constants did not
+  change, and the Blackhole picture is the same pixels as before (the existing frame tests pass
+  unedited, apart from the ones listed below).
+- `layout::DieShape` says which die a device gets: `Blackhole` (the measured table), `Wormhole`
+  (the NoC0 grid from `chip_portrait::core_type_wh`, slot columns 3 to 12) or `Units { n }` (pads
+  for a device with no known floorplan). `DieShape::of(device)` goes by architecture, then by
+  `grid_override`, which the host backend sets. `Die3dView::draws` is the one gate; the TUI's
+  `has_drawable_chip` calls it for the rotation and the Insights inset.
+- `TelemetryBackend::unit_loads` is new and only `HostBackend` implements it: the unit count, one
+  utilisation for the device and, for a CPU, one load per logical core. `chip_inputs` puts the
+  per-core loads in `ChipInputs::tile_flow`, the slot that was reserved for measured per-tile
+  data, so no drawing code changed to show them. A host device over `--remote` has no unit loads
+  and falls back to the estimate wave.
+- A measured utilisation is the chip's load, and `calibrate_loads` leaves it alone
+  (`ChipInputs::utilisation`). Tenstorrent chips still use power relative to idle.
+- A unit grid has no card parts: no GDDR blocks, PCIe connector, Ethernet cages or packets
+  (`DieLayout::card_parts`). Wormhole keeps them, with the GDDR blocks two columns outside its own
+  die (`DieLayout::span_x`).
+- The estimate label now stays until every drawn chip has per-tile data. It used to go when any
+  chip had it. On a Mac the CPU is measured and the GPU is an estimate, so "any" would have
+  dropped the label while an estimate was on screen.
+
+Tests changed because Wormhole is now drawn: four in `die3d/tests.rs` and one in `ui/tui/mod.rs`
+used a Wormhole card as the device the view does not draw, and now use Grayskull. New tests are in
+`die3d/silicon_tests.rs` and `die3d/layout.rs`.
+
+Not done: Grayskull has no die. Wormhole harvesting (by row) is not drawn. The host's devices are
+grouped two to a board by the topology fallback, so a Mac shows CPU and GPU on one board and the
+Neural Engine on a second. The TUI's bottom strip still names host devices `UK0`, `UK1`, `UK2`
+(`Device::short_label`); the Waffler's own flags and history panel say `CPU0`, `GPU`, `ANE`.
+Checked on an Apple Silicon Mac with `tt-toplike-tui --host --mode waffler`; not checked on real
+Wormhole hardware, only with the test backend.
+
+### Saga with `--host` (same day, same branch; tt-toplike-saga 0.4.0)
+
+Prompt: "saga could work better with --host too". Asked which of three paths to take (heroes that
+react to load, floors shaped by core count, naming), the user asked what each would change for
+Tenstorrent hardware, then chose the recommendation: the first two, each driven by a signal only
+the host backend sends, with Wormhole left on the default floor and the names left alone.
+
+What was found first: `HostBackend` reported `heartbeat: Some(1)` forever. Saga counts a heartbeat
+that has not changed for 20 ticks as a stalled chip, so every host hero had vitality 0 and rested.
+The heartbeat now counts samples (`HostBackend::beats`, never 0, because the TUI reads 0 as a dead
+chip). This alone fixed most of what looked wrong.
+
+Decisions:
+- Two bus signals, sent only when `TelemetryBackend::unit_loads` returns something:
+  `toplike.utilisation` (fast lane, 0 to 1) and `toplike.unit_count` (slow lane). No Tenstorrent
+  backend implements `unit_loads`, so no Tenstorrent chip carries either.
+- Floors: a chip that is not Blackhole and has reported a unit count gets
+  `FloorSpec::for_units`: the tile footprint of its Waffler die, no vaults, portals only from a
+  live mask. `topology::unit_footprint` is a copy of `UnitGrid::for_units` (the saga crate cannot
+  depend on the root crate); `a_unit_floor_has_the_footprint_of_the_waffler_die` in
+  `die3d/layout.rs` checks them against each other for 1 to 600 units. The footprint never exceeds
+  17 x 12, so `saga_party::TILE_MAX` (the Blackhole floor) is still the largest floor.
+- Heroes: `Hero::load` is the mean of the chip's utilisation trail, `None` without one.
+  `quest::plan` picks rest when load is under `IDLE_BELOW` (0.05). Load does not enter vitality.
+- The digest: no item was added and `DIGEST_VERSION` stays 3. A log with neither signal replays
+  to the same saga. The determinism and party goldens passed unedited.
+
+Not done: the rest quest of an idle device still names the world's birth as its cause in `y: why`,
+since the rest hook is the one made at birth. The utilisation trail is not a reserved trail, so a
+writer that sends more than 128 signal names for one chip could crowd it out (ruling R20's cap).
+

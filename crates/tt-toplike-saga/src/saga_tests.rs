@@ -2275,3 +2275,91 @@ fn a_model_ready_that_births_no_world_offers_its_crossing() {
         assert_eq!(hooks[0].reason.ordinal, ordinal, "the new record");
     }
 }
+
+/// A sweep of `chip` as a host device sends it: a wobbling temperature (to
+/// fill the seed pool) and a utilisation.
+fn host_sweep(chip: &EntityKey, tick: u64, utilisation: f64) -> Record {
+    rec(Payload::Sweep(Sweep {
+        entity: chip.clone(),
+        signals: vec![
+            ASIC_TEMPERATURE.to_string(),
+            crate::hero::UTILISATION.to_string(),
+        ],
+        values: vec![
+            Value::F64(45.0 + tick as f64 * 0.013),
+            Value::F64(utilisation),
+        ],
+        prov: Provenance::Measured,
+    }))
+}
+
+#[test]
+fn a_chip_that_reports_a_unit_count_gets_a_floor_of_that_size() {
+    let mut saga = Saga::new(config(NameMode::Real, Label::Live));
+    saga.feed(&sample(&chip_a(), UNIT_COUNT, Value::U64(14)));
+    // Chip B reports nothing of the kind: the default floor, as before.
+    saga.feed(&sample(&chip_b(), "tt_tdp_w", Value::F64(30.0)));
+    run_ticks(&mut saga, 5);
+    assert_eq!((saga.topo[0].cols, saga.topo[0].rows), (11, 11));
+    assert_eq!(saga.topo[0].west_vaults, 0);
+    assert_eq!((saga.topo[1].cols, saga.topo[1].rows), (16, 10));
+    assert_eq!(saga.topo[1].west_vaults, 2);
+    // The world's floors came from those specs: 11 tiles at 3 cells each,
+    // plus the outer wall.
+    let floors = &saga.state().world.floors;
+    assert_eq!((floors[0].w, floors[0].h), (35, 35));
+    // A Blackhole chip keeps its own floor whatever unit count it carries.
+    let mut saga = Saga::new(config(NameMode::Real, Label::Live));
+    saga.feed(&sample(&chip_a(), ENABLED_TENSIX_COL, Value::U64(0x3fff)));
+    saga.feed(&sample(&chip_a(), UNIT_COUNT, Value::U64(14)));
+    saga.rebuild_topology();
+    assert_eq!(saga.topo[0].arch, Arch::Blackhole);
+    assert_eq!((saga.topo[0].cols, saga.topo[0].rows), (17, 12));
+}
+
+#[test]
+fn a_host_hero_rests_while_its_device_is_idle_and_explores_when_it_is_busy() {
+    let mut saga = Saga::new(config(NameMode::Real, Label::Live));
+    saga.feed(&sample(&chip_a(), UNIT_COUNT, Value::U64(8)));
+    // Idle for 300 ticks: once the hero has finished the quest it was born
+    // with, every quest it plans is a rest.
+    for t in 0..300 {
+        saga.feed(&host_sweep(&chip_a(), t, 0.0));
+    }
+    assert!(saga.state().has_world());
+    assert_eq!(saga.state().party[0].hero.load, Some(0.0));
+    saga.drain_events();
+    for t in 300..500 {
+        saga.feed(&host_sweep(&chip_a(), t, 0.0));
+    }
+    let verbs = |events: Vec<SagaEvent>| -> Vec<Verb> {
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                SagaEvent::QuestStarted { verb, .. } => Some(verb),
+                _ => None,
+            })
+            .collect()
+    };
+    let idle = verbs(saga.drain_events());
+    assert!(!idle.is_empty(), "the hero planned nothing in 200 ticks");
+    assert!(idle.iter().all(|v| *v == Verb::Rest), "{idle:?}");
+    // Busy: the mean passes the idle line within a few ticks, and the next
+    // quests are explorations.
+    for t in 500..800 {
+        saga.feed(&host_sweep(&chip_a(), t, 0.9));
+    }
+    let busy = verbs(saga.drain_events());
+    assert!(busy.contains(&Verb::Explore), "{busy:?}");
+    assert_eq!(busy.last(), Some(&Verb::Explore), "{busy:?}");
+}
+
+#[test]
+fn a_chip_with_no_utilisation_has_no_load() {
+    // Every Tenstorrent chip: the hero's load stays `None`, so the rest
+    // rule for idle devices never applies to it.
+    let mut saga = Saga::new(config(NameMode::Real, Label::Live));
+    run_ticks(&mut saga, 300);
+    assert!(saga.state().has_world());
+    assert_eq!(saga.state().party[0].hero.load, None);
+}

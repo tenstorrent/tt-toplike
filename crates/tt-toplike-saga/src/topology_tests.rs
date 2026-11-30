@@ -117,3 +117,35 @@ fn an_unknown_chip_gets_a_generic_floor() {
     let bh = FloorSpec::for_chip(&chip(), None, None, None, Arch::Blackhole);
     assert_ne!((g.cols, g.rows), (bh.cols, bh.rows));
 }
+
+#[test]
+fn a_unit_floor_is_sized_by_the_unit_count_and_has_no_vaults() {
+    // 14 logical cores: a 4 x 4 grid of 2 x 2 pads, one tile apart.
+    let spec = FloorSpec::for_units(&chip(), 14, None);
+    assert_eq!((spec.cols, spec.rows), (11, 11));
+    assert_eq!(spec.arch, Arch::Generic);
+    assert_eq!((spec.west_vaults, spec.east_vaults), (0, 0));
+    // No Ethernet reading: no portals. With one: its live ports.
+    assert!(spec.portal_ports.is_empty());
+    let linked = FloorSpec::for_units(&chip(), 14, Some(0b101));
+    assert_eq!(linked.portal_ports, vec![0, 2]);
+    // Other counts give other floors.
+    assert_eq!(unit_footprint(4), (7, 7));
+    assert_eq!(unit_footprint(20), (14, 11));
+    assert_eq!(unit_footprint(128), (12, 11));
+    // The generic floor is untouched.
+    let generic = FloorSpec::for_chip(&chip(), None, None, None, Arch::Wormhole);
+    assert_eq!((generic.cols, generic.rows), (16, 10));
+    assert_eq!((generic.west_vaults, generic.east_vaults), (2, 2));
+}
+
+#[test]
+fn a_unit_footprint_never_exceeds_the_blackhole_floor() {
+    for units in (0..=2048).chain([u16::MAX as u64, u64::MAX]) {
+        let (c, r) = unit_footprint(units);
+        assert!(
+            (1..=17).contains(&c) && (1..=12).contains(&r),
+            "{units}: {c} x {r}"
+        );
+    }
+}

@@ -26,6 +26,12 @@ Each chip is one floor of the dungeon.
 * **Other chips get a default floor.** The bus carries no tile layout for Wormhole or Grayskull, so
   every chip that is not Blackhole gets a grid of 16 by 10 tiles with two vaults on each side and
   two portals.
+* **A host device's floor follows its core count.** With `--host` the CPU, the GPU and the Neural
+  Engine each report how many cores they have (`toplike.unit_count`). The floor then has the
+  footprint of that device's die in the Wafer Waffler: 11 by 11 tiles for a 14-core CPU, 14 by 11
+  for a 20-core GPU. It has no vaults, because the device has no GDDR, and no portals unless the
+  device reports Ethernet links. Only the count is real; the arrangement is invented, as it is in
+  the Wafer Waffler.
 * **The seed places the rooms.** At a world's birth the saga hashes the last 64 sample values it
   has seen, each as its whole 64-bit float pattern, into a 64-bit seed. Readings vary in
   different bits: a temperature or power reading (a 32-bit float widened to 64 bits) in the middle
@@ -62,7 +68,10 @@ Ordinary samples do not count, because a quiet machine's readings still wobble. 
 * **The heroes (`@`).** One per floor, born with the world at their floor's gate and named from the
   lexicon. Each walks with A* pathfinding and picks its quests on its own: visit the sage of a
   ready model, explore a room, or rest. Its vitality comes from its own chip's heartbeat, clock and
-  temperature. Below half, it is drawn orange and its next quest is a rest. After reaching a goal it
+  temperature. Below half, it is drawn orange and its next quest is a rest. The hero of a host
+  device also rests while that device is idle (`toplike.utilisation` under 5%) and explores again
+  once it is busy. A Tenstorrent chip reports no utilisation, so this rule never applies to one.
+  After reaching a goal it
   waits 30 ticks before it plans the next quest. A hero can cross an Ethernet portal into another
   chip's floor (see "Crossing").
 * **Sages (`Ψ`).** One for each model that is ready when the world is born, on the floors of the
